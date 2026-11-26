@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -26,6 +27,30 @@ import Foundation
 /// │       └── <commit_hash>/
 /// │           └── <filename>   # symlink → ../../blobs/<etag>
 /// ```
+///
+/// ## Endpoints
+///
+/// Each cache belongs to one Hub endpoint, set by `endpoint`.
+/// Entries for the default `https://huggingface.co` endpoint use the layout above,
+/// directly in `cacheDirectory`, so the cache stays compatible with Python clients.
+/// Entries for any other endpoint go in their own directory:
+///
+/// ```
+/// ~/.cache/huggingface/hub/
+/// └── .endpoints/
+///     └── <sha256 of the normalized endpoint URL>/
+///         └── models--<namespace>--<repo>/
+/// ```
+///
+/// The normalized URL contains the scheme, host, port, and base path of the endpoint.
+/// It does not contain credentials, a query, or a fragment.
+/// So two endpoints that differ only in host, port, or base path
+/// never read each other's files.
+/// A cache for a custom endpoint does not read entries in the shared layout,
+/// because those entries do not record which endpoint they came from.
+///
+/// ``HubClient`` scopes its cache to its own host,
+/// so you usually don't set the endpoint yourself.
 ///
 /// ## Cache Location
 ///
@@ -78,21 +103,107 @@ public struct HubCache: Sendable {
     /// The location provider used to determine the cache directory.
     public let locationProvider: CacheLocationProvider
 
+    /// The Hub endpoint whose entries this cache reads and writes.
+    public let endpoint: URL
+
+    /// The directory that contains the repository directories for `endpoint`.
+    ///
+    /// For the default Hub endpoint, this is `cacheDirectory`.
+    /// For other endpoints, it is a directory under `cacheDirectory/.endpoints`.
+    public let endpointDirectory: URL
+
     /// Creates a cache manager with the specified location provider.
     ///
-    /// - Parameter location: The location provider for determining the cache directory.
-    ///   Defaults to `.environment` for auto-detection from environment variables.
-    public init(location: CacheLocationProvider = .environment) {
-        self.locationProvider = location
-        self.cacheDirectory = location.resolve() ?? Self.fallbackDirectory
+    /// - Parameters:
+    ///   - location: The location provider for determining the cache directory.
+    ///     Defaults to `.environment` for auto-detection from environment variables.
+    ///   - endpoint: The Hub endpoint whose entries the cache reads and writes.
+    ///     Defaults to ``HubClient/defaultHost``.
+    public init(
+        location: CacheLocationProvider = .environment,
+        endpoint: URL = HubClient.defaultHost
+    ) {
+        self.init(
+            locationProvider: location,
+            cacheDirectory: location.resolve() ?? Self.fallbackDirectory,
+            endpoint: endpoint
+        )
     }
 
     /// Creates a cache manager with the specified cache directory.
     ///
-    /// - Parameter cacheDirectory: The root directory for the cache.
-    public init(cacheDirectory: URL) {
-        self.locationProvider = .fixed(directory: cacheDirectory)
+    /// - Parameters:
+    ///   - cacheDirectory: The root directory for the cache.
+    ///   - endpoint: The Hub endpoint whose entries the cache reads and writes.
+    ///     Defaults to ``HubClient/defaultHost``.
+    public init(cacheDirectory: URL, endpoint: URL = HubClient.defaultHost) {
+        self.init(
+            locationProvider: .fixed(directory: cacheDirectory),
+            cacheDirectory: cacheDirectory,
+            endpoint: endpoint
+        )
+    }
+
+    private init(locationProvider: CacheLocationProvider, cacheDirectory: URL, endpoint: URL) {
+        self.locationProvider = locationProvider
         self.cacheDirectory = cacheDirectory
+        self.endpoint = endpoint
+        if let identifier = Self.endpointIdentifier(for: endpoint) {
+            self.endpointDirectory =
+                cacheDirectory
+                .appendingPathComponent(".endpoints")
+                .appendingPathComponent(identifier)
+        } else {
+            self.endpointDirectory = cacheDirectory
+        }
+    }
+
+    /// Returns a cache with the same directory that reads and writes entries for `endpoint`.
+    func scoped(to endpoint: URL) -> HubCache {
+        HubCache(locationProvider: locationProvider, cacheDirectory: cacheDirectory, endpoint: endpoint)
+    }
+
+    /// Returns the endpoint's URL with only its scheme, host, port, and base path.
+    ///
+    /// The scheme and host are lowercase, a default port is omitted,
+    /// and trailing slashes are removed from the path.
+    /// Credentials, the query, and the fragment are removed.
+    static func normalizedEndpoint(_ endpoint: URL) -> String {
+        let components = URLComponents(url: endpoint, resolvingAgainstBaseURL: true)
+        let scheme = (components?.scheme ?? "").lowercased()
+        var host = (components?.percentEncodedHost ?? "").lowercased()
+        if host.contains(":") && !host.hasPrefix("[") {
+            host = "[\(host)]"
+        }
+        var port = ""
+        if let value = components?.port, value != Self.defaultPort(forScheme: scheme) {
+            port = ":\(value)"
+        }
+        var path = components?.percentEncodedPath ?? ""
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return "\(scheme)://\(host)\(port)\(path)"
+    }
+
+    /// Returns the name of the directory for the endpoint's entries,
+    /// or `nil` for the default Hub endpoint, whose entries use the shared layout.
+    static func endpointIdentifier(for endpoint: URL) -> String? {
+        let normalized = normalizedEndpoint(endpoint)
+        guard normalized != normalizedEndpoint(HubClient.defaultHost) else {
+            return nil
+        }
+        return SHA256.hash(data: Data(normalized.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private static func defaultPort(forScheme scheme: String) -> Int? {
+        switch scheme {
+        case "https": 443
+        case "http": 80
+        default: nil
+        }
     }
 
     /// The fallback cache directory when resolution fails.
@@ -106,6 +217,7 @@ public struct HubCache: Sendable {
     ///
     /// The directory name follows the Python format: `<kind>--<namespace>--<repo>`
     /// For example: `models--openai-community--gpt2`
+    /// The directory is in `endpointDirectory`.
     ///
     /// - Parameters:
     ///   - repo: The repository identifier (e.g., "openai-community/gpt2").
@@ -114,7 +226,7 @@ public struct HubCache: Sendable {
     public func repoDirectory(repo: Repo.ID, kind: Repo.Kind) -> URL {
         let repoName = repo.description.replacingOccurrences(of: "/", with: "--")
         let dirName = "\(kind.pluralized)--\(repoName)"
-        return cacheDirectory.appendingPathComponent(dirName)
+        return endpointDirectory.appendingPathComponent(dirName)
     }
 
     /// Returns the blobs directory for a repository.
@@ -130,7 +242,7 @@ public struct HubCache: Sendable {
         let repoName = repo.description.replacingOccurrences(of: "/", with: "--")
         let dirName = "\(kind.pluralized)--\(repoName)"
         return
-            cacheDirectory
+            endpointDirectory
             .appendingPathComponent(".metadata")
             .appendingPathComponent(dirName)
     }

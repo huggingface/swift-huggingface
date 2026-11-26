@@ -150,7 +150,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             let received = try await cancelPartway(host: host, cache: cache, directory: directory)
             #expect(received > 0)
             #expect(received < fullSize)
@@ -164,7 +166,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             let received = try await cancelPartway(host: host, cache: cache, directory: directory)
 
             let file = try await client(host: host, cache: cache).downloadFile(
@@ -187,7 +191,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             let incomplete = try cache.incompleteBlobPath(repo: "test/model", kind: .model, etag: "weights")
             try FileManager.default.createDirectory(
                 at: incomplete.deletingLastPathComponent(),
@@ -239,7 +245,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             let incomplete = try seedPartial(Data(repeating: 0xFF, count: 128), cache: cache)
             let file = try await client(host: host, cache: cache).downloadFile(
                 at: "weights.bin",
@@ -286,7 +294,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             let incomplete = try seedPartial(Data(body.prefix(128)), cache: cache)
             let progress = Progress(totalUnitCount: 0)
             await #expect(throws: StreamingDownloadError.sizeMismatch) {
@@ -333,7 +343,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             _ = try seedPartial(Data(body.prefix(128)), cache: cache)
             let file = try await client(host: host, cache: cache).downloadFile(
                 at: "weights.bin",
@@ -378,7 +390,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             _ = try seedPartial(Data(repeating: 0xEE, count: 128), cache: cache)
             let file = try await client(host: host, cache: cache).downloadFile(
                 at: "weights.bin",
@@ -410,7 +424,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             let incomplete = try seedPartial(pattern(128), cache: cache)
             await #expect(throws: StreamingDownloadError.identityMismatch) {
                 try await client(host: host, cache: cache).downloadFile(
@@ -453,7 +469,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             _ = try seedPartial(Data(body.prefix(128)), cache: cache)
             let file = try await client(host: host, cache: cache).downloadFile(
                 at: "weights.bin",
@@ -494,7 +512,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             _ = try seedPartial(Data(repeating: 0xEE, count: 128), cache: cache)
             let file = try await client(host: host, cache: cache).downloadFile(
                 at: "weights.bin",
