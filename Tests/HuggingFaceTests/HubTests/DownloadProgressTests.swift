@@ -110,7 +110,10 @@
         func cacheHit(copy: Bool, size: Int) async throws {
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory)
+            let host = URL(string: "http://127.0.0.1:1")!
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory, endpoint: host)
             let body = Data(repeating: 0xAB, count: size)
             try await cache.storeData(
                 body,
@@ -122,7 +125,7 @@
                 ref: "main"
             )
             let progress = Progress(totalUnitCount: 0)
-            let file = try await client(host: URL(string: "http://127.0.0.1:1")!, cache: cache).downloadFile(
+            let file = try await client(host: host, cache: cache).downloadFile(
                 at: "cached.txt",
                 from: "test/model",
                 to: copy ? directory.appendingPathComponent("copy.txt") : nil,
@@ -164,7 +167,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             if cached {
                 for (filename, body, etag) in [
                     ("__init__.py", Data(), "empty"), ("config.txt", Data([0xAB]), "config"),
@@ -220,7 +225,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory)
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory, endpoint: host)
             let incomplete = try cache.incompleteBlobPath(repo: "test/model", kind: .model, etag: "weights")
             try FileManager.default.createDirectory(
                 at: incomplete.deletingLastPathComponent(),

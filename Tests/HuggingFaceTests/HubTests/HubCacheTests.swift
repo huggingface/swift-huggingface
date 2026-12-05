@@ -105,6 +105,124 @@ struct HubCacheTests {
         #expect(lockPath == expected)
     }
 
+    // MARK: - Endpoint Tests
+
+    @Test(
+        "The default endpoint uses the shared layout",
+        arguments: [
+            "https://huggingface.co",
+            "https://huggingface.co/",
+            "https://HuggingFace.co:443",
+            "HTTPS://huggingface.co?x=1#top",
+        ]
+    )
+    func defaultEndpointUsesSharedLayout(endpoint: String) throws {
+        let cache = HubCache(cacheDirectory: tempDirectory, endpoint: URL(string: endpoint)!)
+
+        #expect(cache.endpointDirectory == tempDirectory)
+        #expect(
+            cache.repoDirectory(repo: "user/repo", kind: .model).deletingLastPathComponent().path == tempDirectory.path
+        )
+        #expect(
+            cache.metadataDirectory(repo: "user/repo", kind: .model)
+                == tempDirectory.appendingPathComponent(".metadata").appendingPathComponent("models--user--repo")
+        )
+        #expect(cache.endpointDirectory == HubCache(cacheDirectory: tempDirectory).endpointDirectory)
+    }
+
+    @Test("A custom endpoint uses its own directory")
+    func customEndpointUsesOwnDirectory() throws {
+        let cache = HubCache(cacheDirectory: tempDirectory, endpoint: URL(string: "https://hub.example.com")!)
+        let identifier = try #require(HubCache.endpointIdentifier(for: cache.endpoint))
+
+        #expect(identifier.count == 64)
+        #expect(identifier.allSatisfy { $0.isHexDigit })
+        #expect(
+            cache.endpointDirectory
+                == tempDirectory.appendingPathComponent(".endpoints").appendingPathComponent(identifier)
+        )
+        #expect(
+            cache.repoDirectory(repo: "user/repo", kind: .model)
+                == cache.endpointDirectory.appendingPathComponent("models--user--repo")
+        )
+        #expect(
+            cache.metadataDirectory(repo: "user/repo", kind: .model)
+                == cache.endpointDirectory.appendingPathComponent(".metadata")
+                .appendingPathComponent("models--user--repo")
+        )
+        #expect(
+            cache.lockPath(for: cache.blobsDirectory(repo: "user/repo", kind: .model))
+                == tempDirectory.appendingPathComponent(".locks/.endpoints/\(identifier)/models--user--repo/blobs")
+        )
+    }
+
+    @Test(
+        "Endpoints that differ in host, port, or base path use different directories",
+        arguments: [
+            ("https://hub-a.example.com", "https://hub-b.example.com"),
+            ("https://hub.example.com:8443", "https://hub.example.com:9443"),
+            ("https://hub.example.com", "https://hub.example.com:8443"),
+            ("https://hub.example.com/a", "https://hub.example.com/b"),
+            ("https://hub.example.com", "https://hub.example.com/a"),
+            ("https://hub.example.com", "http://hub.example.com"),
+        ]
+    )
+    func differentEndpointsUseDifferentDirectories(first: String, second: String) throws {
+        let firstCache = HubCache(cacheDirectory: tempDirectory, endpoint: URL(string: first)!)
+        let secondCache = HubCache(cacheDirectory: tempDirectory, endpoint: URL(string: second)!)
+
+        #expect(firstCache.endpointDirectory != secondCache.endpointDirectory)
+    }
+
+    @Test(
+        "Equivalent forms of an endpoint use the same directory",
+        arguments: [
+            "https://hub.example.com/mirror/",
+            "HTTPS://Hub.Example.com:443/mirror",
+            "https://user:secret@hub.example.com/mirror",
+            "https://hub.example.com/mirror?token=secret#section",
+        ]
+    )
+    func equivalentEndpointsUseSameDirectory(endpoint: String) throws {
+        let reference = HubCache(
+            cacheDirectory: tempDirectory,
+            endpoint: URL(string: "https://hub.example.com/mirror")!
+        )
+        let cache = HubCache(cacheDirectory: tempDirectory, endpoint: URL(string: endpoint)!)
+
+        #expect(HubCache.normalizedEndpoint(cache.endpoint) == "https://hub.example.com/mirror")
+        #expect(cache.endpointDirectory == reference.endpointDirectory)
+    }
+
+    @Test("Endpoint directories don't contain credentials or queries")
+    func endpointDirectoriesOmitSecrets() throws {
+        let endpoint = URL(string: "https://user:secret@hub.example.com:8443/mirror?token=secret")!
+        let cache = HubCache(cacheDirectory: tempDirectory, endpoint: endpoint)
+        let path = cache.repoDirectory(repo: "user/repo", kind: .model).path
+
+        #expect(!path.contains("secret"))
+        #expect(!path.contains("user:"))
+        #expect(!path.contains("hub.example.com"))
+        #expect(HubCache.normalizedEndpoint(endpoint) == "https://hub.example.com:8443/mirror")
+    }
+
+    @Test("A client scopes its cache to its host")
+    func clientScopesCacheToHost() throws {
+        let host = URL(string: "https://hub.example.com:8443/mirror")!
+        let client = HubClient(host: host, cache: HubCache(cacheDirectory: tempDirectory))
+
+        #expect(client.cache?.endpoint == host)
+        #expect(client.cache?.cacheDirectory == tempDirectory)
+        #expect(
+            client.cache?.endpointDirectory
+                == HubCache(cacheDirectory: tempDirectory, endpoint: host).endpointDirectory
+        )
+        #expect(
+            HubClient(host: HubClient.defaultHost, cache: HubCache(cacheDirectory: tempDirectory))
+                .cache?.endpointDirectory == tempDirectory
+        )
+    }
+
     // MARK: - Ref Resolution Tests
 
     @Test("Resolve revision from ref file")
