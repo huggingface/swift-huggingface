@@ -577,7 +577,9 @@
             defer { server.stop() }
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"))
+            // The client keeps entries for its custom endpoint apart from the shared layout,
+            // so this cache uses the same endpoint to reach them.
+            let cache = HubCache(cacheDirectory: directory.appendingPathComponent("cache"), endpoint: host)
             let destination = directory.appendingPathComponent("weights.bin")
 
             let file = try await client(host: host, cache: cache).downloadFile(
