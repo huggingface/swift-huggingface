@@ -2197,6 +2197,213 @@ import Testing
             #expect(FileManager.default.fileExists(atPath: destination.appendingPathComponent("config.json").path))
         }
 
+        @Test("downloadSnapshot downloads files from every tree page", .mockURLSession)
+        func testDownloadSnapshotFollowsTreePages() async throws {
+            await MockURLProtocol.setHandler { request in
+                let url = request.url!
+                if url.path == "/api/models/user/model/tree/main" {
+                    let cursor = URLComponents(url: url, resolvingAgainstBaseURL: true)?
+                        .queryItems?.first { $0.name == "cursor" }?.value
+                    var headers = ["Content-Type": "application/json"]
+                    let body: String
+                    if cursor == nil {
+                        body = #"[{"path": "a.json", "type": "file", "oid": "a", "size": 2}]"#
+                        headers["Link"] =
+                            "<https://huggingface.co/api/models/user/model/tree/main?recursive=true&cursor=two>; rel=\"next\""
+                    } else {
+                        body = #"[{"path": "b.json", "type": "file", "oid": "b", "size": 2}]"#
+                    }
+                    let response = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: headers
+                    )!
+                    return (response, Data(body.utf8))
+                }
+                if url.path == "/user/model/resolve/main/a.json" || url.path == "/user/model/resolve/main/b.json" {
+                    let response = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"]
+                    )!
+                    return (response, Data("{}".utf8))
+                }
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 404,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [:]
+                )!
+                return (response, Data())
+            }
+
+            let client = createMockClientWithoutCache()
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("hf-destination-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: destination) }
+
+            _ = try await client.downloadSnapshot(
+                of: "user/model",
+                kind: .model,
+                to: destination,
+                revision: "main",
+                matching: ["*.json"]
+            )
+
+            #expect(FileManager.default.fileExists(atPath: destination.appendingPathComponent("a.json").path))
+            #expect(FileManager.default.fileExists(atPath: destination.appendingPathComponent("b.json").path))
+        }
+
+        @Test("downloadSnapshot throws when a later tree page fails", .mockURLSession)
+        func testDownloadSnapshotThrowsOnLaterTreePageFailure() async throws {
+            let commit = "1234567890123456789012345678901234567890"
+            await MockURLProtocol.setHandler { request in
+                let url = request.url!
+                if url.path == "/api/models/user/model/tree/main" {
+                    let response = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"]
+                    )!
+                    let body = #"[{"path": "a.json", "type": "file", "oid": "a", "size": 2}]"#
+                    return (response, Data(body.utf8))
+                }
+                if url.path == "/user/model/resolve/\(request.httpMethod == "HEAD" ? "main" : commit)/a.json" {
+                    let headers: [String: String] =
+                        if request.httpMethod == "HEAD" {
+                            ["ETag": "\"etag-a\"", "X-Repo-Commit": commit]
+                        } else {
+                            ["Content-Type": "application/json"]
+                        }
+                    let response = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: headers
+                    )!
+                    return (response, request.httpMethod == "HEAD" ? Data() : Data("{}".utf8))
+                }
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 404,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [:]
+                )!
+                return (response, Data())
+            }
+
+            let (client, cacheDirectory) = createMockClientWithCache()
+            defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+            // Cache a snapshot that holds only a.json.
+            _ = try await client.downloadSnapshot(of: "user/model", kind: .model, revision: "main")
+
+            await MockURLProtocol.setHandler { request in
+                let url = request.url!
+                guard url.path == "/api/models/user/model/tree/main" else {
+                    let response = HTTPURLResponse(
+                        url: url,
+                        statusCode: 404,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [:]
+                    )!
+                    return (response, Data())
+                }
+                let cursor = URLComponents(url: url, resolvingAgainstBaseURL: true)?
+                    .queryItems?.first { $0.name == "cursor" }?.value
+                if cursor == nil {
+                    let body = """
+                        [
+                            {"path": "a.json", "type": "file", "oid": "a", "size": 2},
+                            {"path": "b.json", "type": "file", "oid": "b", "size": 2}
+                        ]
+                        """
+                    let response = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "application/json",
+                            "Link":
+                                "<https://huggingface.co/api/models/user/model/tree/main?recursive=true&cursor=two>; rel=\"next\"",
+                        ]
+                    )!
+                    return (response, Data(body.utf8))
+                }
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 503,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [:]
+                )!
+                return (response, Data())
+            }
+
+            await #expect {
+                try await client.downloadSnapshot(of: "user/model", kind: .model, revision: "main")
+            } throws: { error in
+                (error as? HTTPClientError)?.statusCode == 503
+            }
+        }
+
+        @Test("downloadSnapshot reports an empty tree body as a response error", .mockURLSession)
+        func testDownloadSnapshotEmptyTreeBodyIsResponseError() async throws {
+            await MockURLProtocol.setHandler { request in
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: request.url?.path == "/api/models/user/model/tree/main" ? 200 : 404,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (response, Data())
+            }
+
+            let client = createMockClientWithoutCache()
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("hf-destination-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: destination) }
+
+            await #expect {
+                try await client.downloadSnapshot(
+                    of: "user/model",
+                    kind: .model,
+                    to: destination,
+                    revision: "main"
+                )
+            } throws: { error in
+                let error = error as? HTTPClientError
+                return error?.code == .responseError && error?.statusCode == 200
+            }
+        }
+
+        @Test("downloadSnapshot accepts an empty tree listing", .mockURLSession)
+        func testDownloadSnapshotEmptyTreeListing() async throws {
+            await MockURLProtocol.setHandler { request in
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: request.url?.path == "/api/models/user/model/tree/main" ? 200 : 404,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (response, Data("[]".utf8))
+            }
+
+            let client = createMockClientWithoutCache()
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("hf-destination-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: destination) }
+
+            let result = try await client.downloadSnapshot(
+                of: "user/model",
+                kind: .model,
+                to: destination,
+                revision: "main"
+            )
+            #expect(result == destination)
+        }
+
         @Test("downloadSnapshot can return cache path instead of copying", .mockURLSession)
         func testDownloadSnapshotReturnsCachePathWhenRequested() async throws {
             let commit = "1234567890123456789012345678901234567890"
