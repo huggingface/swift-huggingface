@@ -46,6 +46,11 @@ import Foundation
 ///
 /// To disable caching, pass `cache: nil` when initializing the client.
 ///
+/// This cache is separate from the URL cache of the client's `URLSession`.
+/// The requests that the client sends through that session
+/// keep the token and everything that they upload out of the URL cache,
+/// so that cache never has the response to a request with a token.
+///
 /// - SeeAlso: ``HubCache`` for direct cache management.
 /// - SeeAlso: [Hub API Documentation](https://huggingface.co/docs/hub/api)
 public final class HubClient: Sendable {

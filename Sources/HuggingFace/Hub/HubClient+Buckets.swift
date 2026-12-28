@@ -224,8 +224,11 @@
                 .appending(path: "resolve")
                 .appending(path: remotePath)
 
-            var request = try await httpClient.createRequest(.head, url: resolveURL)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let request = try await httpClient.createRequest(
+                .head,
+                url: resolveURL,
+                cachePolicy: .reloadIgnoringLocalCacheData
+            )
 
             let response: URLResponse
             #if canImport(FoundationNetworking)

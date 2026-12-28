@@ -455,7 +455,13 @@ public extension HubClient {
     ///   - kind: Kind of repository
     ///   - revision: Git revision (branch, tag, or commit)
     ///   - endpoint: Select resolve or raw endpoint
-    ///   - cachePolicy: Cache policy for the request
+    ///   - cachePolicy: Cache policy for the request.
+    ///     The session's URL cache stores no request that has a token,
+    ///     so such a request always loads from the server.
+    ///     The exception is `returnCacheDataDontLoad` on Apple platforms:
+    ///     a client with a token gets a response only if the cache has one
+    ///     that was stored without a token or by an earlier version of this package.
+    ///     Otherwise, the request fails.
     /// - Returns: File data
     func downloadContentsOfFile(
         at repoPath: String,
@@ -522,8 +528,7 @@ public extension HubClient {
             }
 
         // GET request for the actual file bytes
-        var request = try await httpClient.createRequest(.get, url: url)
-        request.cachePolicy = cachePolicy
+        let request = try await httpClient.createRequest(.get, url: url, cachePolicy: cachePolicy)
         let (data, response) = try await session.data(for: request)
         _ = try httpClient.validateResponse(response, data: data)
 
@@ -565,7 +570,13 @@ public extension HubClient {
     ///   - kind: Kind of repository
     ///   - revision: Git revision
     ///   - endpoint: Select resolve or raw endpoint
-    ///   - cachePolicy: Cache policy for the request
+    ///   - cachePolicy: Cache policy for the request.
+    ///     The session's URL cache stores no request that has a token,
+    ///     so such a request always loads from the server.
+    ///     The exception is `returnCacheDataDontLoad` on Apple platforms:
+    ///     a client with a token gets a response only if the cache has one
+    ///     that was stored without a token or by an earlier version of this package.
+    ///     Otherwise, the request fails.
     ///   - progress: Optional progress object that tracks output bytes.
     ///     Xet counts reconstructed bytes written to the file.
     ///     A successful empty Xet download uses one completed unit.
@@ -660,8 +671,7 @@ public extension HubClient {
                     .appending(component: $0)
                     .appending(path: repoPath)
             } ?? url
-        var baseRequest = try await httpClient.createRequest(.get, url: downloadURL)
-        baseRequest.cachePolicy = cachePolicy
+        var baseRequest = try await httpClient.createRequest(.get, url: downloadURL, cachePolicy: cachePolicy)
         baseRequest.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
 
         // ETag-aware cache flow guarded by a file lock to serialize blob writes
@@ -981,7 +991,13 @@ public extension HubClient {
     ///   - kind: Kind of repository
     ///   - revision: Git revision
     ///   - endpoint: Select resolve or raw endpoint
-    ///   - cachePolicy: Cache policy for the request
+    ///   - cachePolicy: Cache policy for the request.
+    ///     The session's URL cache stores no request that has a token,
+    ///     so such a request always loads from the server.
+    ///     The exception is `returnCacheDataDontLoad` on Apple platforms:
+    ///     a client with a token gets a response only if the cache has one
+    ///     that was stored without a token or by an earlier version of this package.
+    ///     Otherwise, the request fails.
     ///   - progress: Optional Progress object to track download progress
     ///   - transport: Download transport selection
     /// - Returns: Cached file path, or destination path when provided.
@@ -1067,7 +1083,13 @@ public extension HubClient {
     ///   - kind: Kind of repository
     ///   - revision: Git revision
     ///   - endpoint: Select resolve or raw endpoint
-    ///   - cachePolicy: Cache policy for the request
+    ///   - cachePolicy: Cache policy for the request.
+    ///     The session's URL cache stores no request that has a token,
+    ///     so such a request always loads from the server.
+    ///     The exception is `returnCacheDataDontLoad` on Apple platforms:
+    ///     a client with a token gets a response only if the cache has one
+    ///     that was stored without a token or by an earlier version of this package.
+    ///     Otherwise, the request fails.
     /// - Returns: Final destination URL
     func downloadContentsOfFile(
         at repoPath: String,
@@ -1462,6 +1484,10 @@ extension URLSession {
                         appliesResumeOffsetToAllResponses: true,
                         continuation: continuation
                     )
+                    // The resume data has the original request with its token,
+                    // which a URL cache would store together with a permanent redirect.
+                    let configuration = self.configuration
+                    configuration.urlCache = nil
                     let session = URLSession(
                         configuration: configuration,
                         delegate: delegate,
@@ -2656,8 +2682,11 @@ private extension HubClient {
             .appending(path: "resolve")
             .appending(component: revision)
             .appending(path: repoPath)
-        var request = try await httpClient.createRequest(.head, url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let request = try await httpClient.createRequest(
+            .head,
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData
+        )
 
         #if canImport(FoundationNetworking)
             let (_, response) = try await metadataSession.data(for: request)

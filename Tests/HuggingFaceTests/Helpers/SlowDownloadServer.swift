@@ -66,7 +66,7 @@
             connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [self] bytes, _, done, error in
                 var data = data
                 data.append(bytes ?? Data())
-                guard let request = String(data: data, encoding: .utf8), request.contains("\r\n\r\n") else {
+                guard let request = String(data: data, encoding: .utf8), Self.isComplete(request) else {
                     if error == nil, !done {
                         receiveRequest(connection, data: data)
                     }
@@ -93,6 +93,16 @@
                     }
                 )
             }
+        }
+
+        /// Whether a request has all of its headers, and the body that they announce.
+        private static func isComplete(_ request: String) -> Bool {
+            guard let headers = request.range(of: "\r\n\r\n") else { return false }
+            let length = request[..<headers.lowerBound].lowercased()
+                .components(separatedBy: "\r\n")
+                .first { $0.hasPrefix("content-length:") }
+                .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) }
+            return request[headers.upperBound...].utf8.count >= length ?? 0
         }
 
         private func sendBody(_ response: Response, offset: Int, connection: NWConnection) {
