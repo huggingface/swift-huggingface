@@ -1,5 +1,5 @@
 {
-  "originHash" : "bbe71cf57179a5e557d46c5b743e8817a32bb8951190f9f47e2a30ca93a42236",
+  "originHash" : "1a5f334999e0156fc45fbc9277dee0ba62362bb0d17282a6e2d79c8386ca3fd9",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -231,8 +231,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/huggingface/swift-xet.git",
       "state" : {
-        "revision" : "143b62bb4cb32e7e68e2e846f6bfc9b8170a9fad",
-        "version" : "1.0.0"
+        "revision" : "40560ec1c9a25ce29c75ef3d79fabe92328192d6",
+        "version" : "1.1.3"
       }
     }
   ],
