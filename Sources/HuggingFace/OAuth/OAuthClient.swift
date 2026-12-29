@@ -100,6 +100,8 @@ public actor OAuthClient: Sendable {
     /// - Returns: An OAuth token containing access and refresh tokens.
     /// - Throws: `OAuthError.missingCodeVerifier` if no code verifier is available.
     /// - Throws: `OAuthError.tokenExchangeFailed` if the token exchange request fails.
+    /// - Throws: `OAuthError.invalidConfiguration` if the server redirects the request
+    ///   to another scheme, host, or port. The client doesn't send the request there.
     public func exchangeCode(_ code: String) async throws -> OAuthToken {
         guard let verifier = codeVerifier else {
             throw OAuthError.missingCodeVerifier
@@ -121,14 +123,7 @@ public actor OAuthClient: Sendable {
         request.httpBody = components.percentEncodedQuery?.data(using: .utf8)
         request.keepOutOfURLCache(in: urlSession.configuration)
 
-        let (data, response) = try await urlSession.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse,
-            (200 ... 299).contains(httpResponse.statusCode)
-        else {
-            throw OAuthError.tokenExchangeFailed
-        }
-
+        let data = try await urlSession.tokenResponse(for: request)
         let tokenResponse = try JSONDecoder().decode(TokenResponse.self, from: data)
         let token = OAuthToken(
             accessToken: tokenResponse.accessToken,
@@ -151,6 +146,8 @@ public actor OAuthClient: Sendable {
     /// - Parameter refreshToken: The refresh token to use for obtaining a new access token.
     /// - Returns: A new OAuth token with updated access and refresh tokens.
     /// - Throws: `OAuthError.tokenExchangeFailed` if the refresh request fails.
+    /// - Throws: `OAuthError.invalidConfiguration` if the server redirects the request
+    ///   to another scheme, host, or port. The client doesn't send the request there.
     public func refreshToken(using refreshToken: String) async throws -> OAuthToken {
         // Start refresh task if not already running
         if let task = refreshTask {
@@ -188,14 +185,7 @@ public actor OAuthClient: Sendable {
         request.httpBody = components.percentEncodedQuery?.data(using: .utf8)
         request.keepOutOfURLCache(in: urlSession.configuration)
 
-        let (data, response) = try await urlSession.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse,
-            (200 ... 299).contains(httpResponse.statusCode)
-        else {
-            throw OAuthError.tokenExchangeFailed
-        }
-
+        let data = try await urlSession.tokenResponse(for: request)
         let tokenResponse = try JSONDecoder().decode(TokenResponse.self, from: data)
         let token = OAuthToken(
             accessToken: tokenResponse.accessToken,
