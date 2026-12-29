@@ -109,6 +109,8 @@ public final class HubClient: Sendable {
     ///
     /// - Parameters:
     ///   - session: The URL session for network requests.
+    ///     Put a token in the token provider and not in the session's additional headers,
+    ///     because a redirect can take these headers to another server.
     ///   - userAgent: The value for the `User-Agent` header, if any.
     ///   - cache: The cache for downloaded files. Pass `nil` to disable caching.
     public convenience init(
@@ -129,6 +131,8 @@ public final class HubClient: Sendable {
     ///
     /// - Parameters:
     ///   - session: The underlying client session. Defaults to `URLSession(configuration: .default)`.
+    ///     Put a token in the token provider and not in the session's additional headers,
+    ///     because a redirect can take these headers to another server.
     ///   - host: The host URL to use for requests.
     ///   - userAgent: The value for the `User-Agent` header sent in requests, if any. Defaults to `nil`.
     ///   - bearerToken: The Bearer token for authentication, if any. Defaults to `nil`.
@@ -154,6 +158,8 @@ public final class HubClient: Sendable {
     ///
     /// - Parameters:
     ///   - session: The underlying client session. Defaults to `URLSession(configuration: .default)`.
+    ///     Put a token in the token provider and not in the session's additional headers,
+    ///     because a redirect can take these headers to another server.
     ///   - host: The host URL to use for requests.
     ///   - userAgent: The value for the `User-Agent` header sent in requests, if any. Defaults to `nil`.
     ///   - tokenProvider: The token provider for authentication.
