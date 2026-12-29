@@ -143,6 +143,17 @@ let cache = HubCache(location: .fixed(directory: myCacheURL))
 let client = HubClient(cache: cache)
 ```
 
+The cache keeps the files of each Hub endpoint apart.
+Files from the default `https://huggingface.co` endpoint
+use the Python `huggingface_hub` layout directly in the cache directory.
+Files from any other endpoint,
+such as a mirror that you set with `HF_ENDPOINT` or the `host` parameter,
+go in `.endpoints/<hash>` in the cache directory,
+where `<hash>` is the SHA-256 hash of the endpoint's scheme, host, port, and base path.
+A client for a custom endpoint does not use files in the shared layout,
+because those files do not record their endpoint,
+so it downloads them again.
+
 To disable caching entirely:
 
 ```swift

@@ -44,6 +44,12 @@ import Foundation
 /// In sandboxed apps, the default cache is app-scoped. To use a shared
 /// location, set `HF_HUB_CACHE` / `HF_HOME` or pass an explicit `HubCache`.
 ///
+/// Files from the default `https://huggingface.co` endpoint use the shared,
+/// Python-compatible layout.
+/// Files from any other endpoint, such as one set by `HF_ENDPOINT`,
+/// go in a separate directory for that endpoint,
+/// and the client does not read shared-layout files for that endpoint.
+///
 /// To disable caching, pass `cache: nil` when initializing the client.
 ///
 /// - SeeAlso: ``HubCache`` for direct cache management.
@@ -73,6 +79,9 @@ public final class HubClient: Sendable {
     ///
     /// When set, downloaded files are stored in a Python-compatible cache structure,
     /// allowing cache reuse between Swift and Python Hugging Face clients.
+    /// The client scopes the cache to ``host``,
+    /// so clients with different endpoints don't read each other's files.
+    /// See ``HubCache`` for the layout.
     public let cache: HubCache?
 
     /// The host URL for requests made by the client.
@@ -205,7 +214,7 @@ public final class HubClient: Sendable {
         #else
             self.metadataSession = session
         #endif
-        self.cache = cache
+        self.cache = cache?.scoped(to: host)
     }
 
     // MARK: - Session
