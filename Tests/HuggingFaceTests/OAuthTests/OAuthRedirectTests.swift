@@ -290,15 +290,13 @@ struct OAuthRedirectTests {
             let server = try RecordingServer { _ in Self.token }
             defer { server.stop() }
 
-            let error = await #expect(throws: (any Error).self) {
+            await #expect {
                 let session = Self.makeSession(delegate: EagerDelegate(cancels: cancels))
-                return try await Grant.code.requestToken(from: server.url, session: session)
-            }
-            if cancels {
-                #expect((error as? URLError)?.code == .cancelled)
-            } else if case .invalidConfiguration? = error as? OAuthError {
-            } else {
-                Issue.record("Unexpected error: \(String(describing: error))")
+                _ = try await Grant.code.requestToken(from: server.url, session: session)
+            } throws: { error in
+                if cancels { return (error as? URLError)?.code == .cancelled }
+                if case .invalidConfiguration? = error as? OAuthError { return true }
+                return false
             }
         }
     #endif
@@ -342,8 +340,11 @@ struct OAuthRedirectTests {
         }
         if afterStart { try await Self.wait(for: "started", of: host) }
         task.cancel()
-        let error = await #expect(throws: URLError.self) { try await task.value }
-        #expect(error?.code == .cancelled)
+        await #expect {
+            _ = try await task.value
+        } throws: { error in
+            (error as? URLError)?.code == .cancelled
+        }
         if afterStart { try await Self.wait(for: "stopped", of: host) }
     }
 }

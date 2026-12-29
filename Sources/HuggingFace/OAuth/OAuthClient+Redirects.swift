@@ -93,17 +93,19 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
                 completionHandler: finish
             )
         #else
-            // `URLSession` asks every delegate that responds to this message, whatever its class declares.
-            guard
-                let decide = session.delegate.map({ $0 as AnyObject })?.urlSession(
-                    _:
-                    task:
-                    willPerformHTTPRedirection:
-                    newRequest:
-                    completionHandler:
-                )
-            else { return finish(request) }
-            decide(session, task, response, request, finish)
+            // `URLSession` asks every delegate that responds to this message, whatever its class declares,
+            // so this checks for the method and not for a conformance, which `as?` needs.
+            let method = #selector(
+                URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)
+            )
+            guard let delegate = session.delegate, delegate.responds(to: method) else { return finish(request) }
+            unsafeBitCast(delegate, to: (any URLSessionTaskDelegate).self).urlSession?(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: finish
+            )
         #endif
     }
 
