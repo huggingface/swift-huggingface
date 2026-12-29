@@ -26,7 +26,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/mattt/EventSource.git", from: "1.0.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", "1.0.0" ..< "6.0.0"),
-        .package(url: "https://github.com/huggingface/swift-xet.git", from: "1.0.0"),
+        .package(url: "https://github.com/huggingface/swift-xet.git", from: "1.1.3"),
     ],
     targets: [
         .target(

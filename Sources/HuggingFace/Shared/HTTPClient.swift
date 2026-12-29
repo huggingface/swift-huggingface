@@ -332,18 +332,26 @@ final class HTTPClient: @unchecked Sendable {
         _ method: HTTPMethod,
         url: URL,
         params: [String: Value]? = nil,
-        headers: [String: String]? = nil
+        headers: [String: String]? = nil,
+        cachePolicy: URLRequest.CachePolicy? = nil
     ) async throws -> URLRequest {
         let urlComponents = URLComponents(url: url, resolvingAgainstBaseURL: true)
 
-        return try await createRequest(method, urlComponents: urlComponents, params: params, headers: headers)
+        return try await createRequest(
+            method,
+            urlComponents: urlComponents,
+            params: params,
+            headers: headers,
+            cachePolicy: cachePolicy
+        )
     }
 
     private func createRequest(
         _ method: HTTPMethod,
         urlComponents: URLComponents?,
         params: [String: Value]? = nil,
-        headers: [String: String]? = nil
+        headers: [String: String]? = nil,
+        cachePolicy: URLRequest.CachePolicy? = nil
     ) async throws -> URLRequest {
         var urlComponents = urlComponents
 
@@ -377,6 +385,10 @@ final class HTTPClient: @unchecked Sendable {
             )
         }
         var request: URLRequest = URLRequest(url: url)
+        // A policy that is set, even the default one, takes the place of the session's.
+        if let cachePolicy {
+            request.cachePolicy = cachePolicy
+        }
         request.httpMethod = method.rawValue
 
         request.addValue("application/json", forHTTPHeaderField: "Accept")
@@ -399,6 +411,13 @@ final class HTTPClient: @unchecked Sendable {
             for (key, value) in headers {
                 request.addValue(value, forHTTPHeaderField: key)
             }
+        }
+
+        // The body of a request, such as a prompt or an uploaded file, can be private too.
+        let canHaveBody = method != .get && method != .head
+        let configuration = session.configuration
+        if canHaveBody || request.hasCredentials || configuration.hasCredentialHeaders {
+            request.keepOutOfURLCache(in: configuration, policy: cachePolicy)
         }
 
         return request

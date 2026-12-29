@@ -119,6 +119,7 @@ public actor OAuthClient: Sendable {
             .init(name: "code_verifier", value: verifier),
         ]
         request.httpBody = components.percentEncodedQuery?.data(using: .utf8)
+        request.keepOutOfURLCache(in: urlSession.configuration)
 
         let (data, response) = try await urlSession.data(for: request)
 
@@ -185,6 +186,7 @@ public actor OAuthClient: Sendable {
             .init(name: "client_id", value: configuration.clientID),
         ]
         request.httpBody = components.percentEncodedQuery?.data(using: .utf8)
+        request.keepOutOfURLCache(in: urlSession.configuration)
 
         let (data, response) = try await urlSession.data(for: request)
 
