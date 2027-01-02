@@ -352,6 +352,9 @@ import Testing
                     headerFields: [
                         "Content-Length": "100000000",
                         "X-Linked-Size": "100000000",
+                        "X-Linked-Etag":
+                            "\"5e92f2a20e7735792c048457f6dd9c2ae03d4159738746bf6aab42389df99205\"",
+                        "X-Xet-Hash": "096d9d0bdbc17fb6ea215db711d39c5f8f3810c431fcb24765f138eeaa999d9e",
                     ]
                 )!
 
@@ -364,6 +367,113 @@ import Testing
 
             #expect(info.exists == true)
             #expect(info.isLFS == true)
+        }
+
+        @Test("Get file info - regular file with linked size is not LFS", .mockURLSession)
+        func testFileInfoRegularFileWithLinkedSizeIsNotLFS() async throws {
+            await MockURLProtocol.setHandler { request in
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Length": "2596",
+                        "ETag": "\"1910fd84163eed9053d072c9a729a2f8e0c9ba97\"",
+                        "X-Linked-Size": "2596",
+                        "X-Repo-Commit": "cb48c1365bd826bd521f650dc2e0940aee54720c",
+                    ]
+                )!
+
+                return (response, Data())
+            }
+
+            let info = try await createMockClient().getFile(
+                at: "README.md",
+                in: "facebook/bart-large"
+            )
+
+            #expect(info.exists == true)
+            #expect(info.size == 2596)
+            #expect(info.isLFS == false)
+            #expect(info.etag == "\"1910fd84163eed9053d072c9a729a2f8e0c9ba97\"")
+            #expect(info.revision == "cb48c1365bd826bd521f650dc2e0940aee54720c")
+        }
+
+        @Test("Get file info - LFS metadata survives a CDN redirect", .mockURLSession)
+        func testFileInfoLFSDoesNotFollowCDNRedirect() async throws {
+            let commit = "cb48c1365bd826bd521f650dc2e0940aee54720c"
+            let linkedEtag = "\"5e92f2a20e7735792c048457f6dd9c2ae03d4159738746bf6aab42389df99205\""
+            let cdnURL = URL(string: "https://cdn.example/pytorch_model.bin")!
+
+            await MockURLProtocol.setHandler { request in
+                if request.url?.host == "cdn.example" {
+                    let response = HTTPURLResponse(
+                        url: request.url!,
+                        statusCode: 206,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Length": "1",
+                            "Content-Range": "bytes 0-0/1018571383",
+                            "ETag": "\"096d9d0bdbc17fb6ea215db711d39c5f8f3810c431fcb24765f138eeaa999d9e\"",
+                        ]
+                    )!
+                    return (response, Data())
+                }
+
+                #expect(request.url?.path == "/facebook/bart-large/resolve/main/pytorch_model.bin")
+                #expect(request.httpMethod == "HEAD")
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 302,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Location": cdnURL.absoluteString,
+                        "X-Linked-Size": "1018571383",
+                        "X-Linked-Etag": linkedEtag,
+                        "X-Repo-Commit": commit,
+                        "X-Xet-Hash": "096d9d0bdbc17fb6ea215db711d39c5f8f3810c431fcb24765f138eeaa999d9e",
+                    ]
+                )!
+                return (response, Data())
+            }
+
+            let info = try await createMockClient().getFile(
+                at: "pytorch_model.bin",
+                in: "facebook/bart-large"
+            )
+
+            #expect(info.exists == true)
+            #expect(info.size == 1_018_571_383)
+            #expect(info.isLFS == true)
+            #expect(info.etag == linkedEtag)
+            #expect(info.revision == commit)
+        }
+
+        @Test("Get file info - ranged response uses the Content-Range total", .mockURLSession)
+        func testFileInfoUsesContentRangeTotal() async throws {
+            await MockURLProtocol.setHandler { request in
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 206,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Length": "1",
+                        "Content-Range": "bytes 0-0/12345",
+                        "ETag": "\"abc123def\"",
+                        "X-Repo-Commit": "commit-sha-123",
+                    ]
+                )!
+
+                return (response, Data())
+            }
+
+            let info = try await createMockClient().getFile(
+                at: "README.md",
+                in: "facebook/bart-large"
+            )
+
+            #expect(info.exists == true)
+            #expect(info.size == 12345)
         }
 
         @Test("Get file info - file does not exist", .mockURLSession)
