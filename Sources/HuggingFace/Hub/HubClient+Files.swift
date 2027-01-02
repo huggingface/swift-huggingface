@@ -1738,15 +1738,9 @@ public extension HubClient {
             // Keep Hub metadata from the resolve response.
             // Following a CDN redirect loses X-Repo-Commit and X-Linked-Size,
             // and a ranged CDN response reports Content-Length 1.
-            let response: URLResponse
-            #if canImport(FoundationNetworking)
-                (_, response) = try await metadataSession.data(for: request)
-            #else
-                (_, response) = try await session.data(
-                    for: request,
-                    delegate: SameHostRedirectDelegate.shared
-                )
-            #endif
+            // This doesn't use data(for:delegate:): a refused redirect after
+            // another redirect can complete with neither a response nor an error.
+            let (_, response) = try await metadataSession.metadataResponse(for: request)
             guard let httpResponse = response as? HTTPURLResponse else {
                 return File(exists: false)
             }
@@ -2776,6 +2770,100 @@ final class SameHostRedirectDelegate: NSObject, URLSessionTaskDelegate, @uncheck
     }
 }
 
+extension URLSession {
+    /// Fetches a metadata response, and follows a redirect only to the same scheme, host, and port.
+    ///
+    /// This method doesn't use `data(for:)`.
+    /// When a refused redirect comes after another redirect,
+    /// `URLSession` sometimes completes the task with neither a response nor an error,
+    /// and `data(for:)` stops the process.
+    func metadataResponse(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let (results, continuation) = AsyncThrowingStream.makeStream(of: (Data, URLResponse).self)
+        let task = dataTask(with: request) { data, response, error in
+            if let error { return continuation.finish(throwing: error) }
+            guard let response else {
+                return continuation.finish(throwing: URLError(.badServerResponse))
+            }
+            continuation.yield((data ?? Data(), response))
+            continuation.finish()
+        }
+        // The session's delegate can start or cancel a task when the session creates it.
+        // `URLSession` raises an exception when a task that has started gets a delegate.
+        switch task.state {
+        case .suspended:
+            task.delegate = HubMetadataRedirectDelegate()
+        case .running:
+            task.cancel()
+            throw HTTPClientError.requestError("The session's delegate must not start a metadata request")
+        default:
+            break
+        }
+        return try await withTaskCancellationHandler {
+            task.resume()
+            for try await result in results { return result }
+            // Only the cancellation of the Swift task ends the stream with neither data nor an error.
+            throw URLError(.cancelled)
+        } onCancel: {
+            task.cancel()
+        }
+    }
+}
+
+/// Refuses each redirect to another origin than that of the task's first request.
+///
+/// `URLSession` sends a task's delegate only the messages that it implements,
+/// and sends the others to the session's delegate.
+private final class HubMetadataRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    /// Lets the session's delegate decide about a redirect to the same origin, if it implements this method.
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let original = task.originalRequest?.url
+        let finish: @Sendable (URLRequest?) -> Void = { request in
+            if let request, !Self.isAllowed(request, from: original) {
+                completionHandler(nil)
+            } else {
+                completionHandler(request)
+            }
+        }
+        guard Self.isAllowed(request, from: original) else { return finish(request) }
+
+        #if canImport(FoundationNetworking)
+            guard let delegate = session.delegate as? any URLSessionTaskDelegate else { return finish(request) }
+            delegate.urlSession(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: finish
+            )
+        #else
+            // `URLSession` asks every delegate that responds to this message, whatever its class declares,
+            // so this checks for the method and not for a conformance, which `as?` needs.
+            let method = #selector(
+                URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)
+            )
+            guard let delegate = session.delegate, delegate.responds(to: method) else { return finish(request) }
+            unsafeBitCast(delegate, to: (any URLSessionTaskDelegate).self).urlSession?(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: finish
+            )
+        #endif
+    }
+
+    private static func isAllowed(_ request: URLRequest, from original: URL?) -> Bool {
+        guard let original, let target = request.url else { return false }
+        return haveSameOrigin(original, target)
+    }
+}
+
 // MARK: -
 
 private extension FileManager {
@@ -2989,6 +3077,7 @@ private func isCommitHash(_ revision: String) -> Bool {
 
 /// A resolve response describes an existing file when it succeeds,
 /// or when a redirect still carries Hub file metadata.
+/// An ETag alone is not enough: a login page can send one too.
 private func responseDescribesExistingFile(
     _ response: HTTPURLResponse,
     metadata: FileMetadata?
@@ -3000,9 +3089,7 @@ private func responseDescribesExistingFile(
         return false
     }
     return metadata?.commitHash != nil
-        || metadata?.etag != nil
         || response.value(forHTTPHeaderField: "X-Linked-Size") != nil
-        || response.value(forHTTPHeaderField: "X-Xet-Hash") != nil
 }
 
 /// Prefer the Hub linked size, then the Content-Range total.
