@@ -214,6 +214,29 @@ import Testing
             )
         }
 
+        func createLocalClient(host: URL, session: URLSession = URLSession(configuration: .ephemeral)) -> HubClient {
+            HubClient(
+                session: session,
+                host: host,
+                userAgent: "TestClient/1.0",
+                bearerToken: nil,
+                cache: nil
+            )
+        }
+
+        /// Refuses every redirect.
+        private final class RefusingRedirectDelegate: NSObject, URLSessionTaskDelegate {
+            func urlSession(
+                _ session: URLSession,
+                task: URLSessionTask,
+                willPerformHTTPRedirection response: HTTPURLResponse,
+                newRequest request: URLRequest,
+                completionHandler: @escaping @Sendable (URLRequest?) -> Void
+            ) {
+                completionHandler(nil)
+            }
+        }
+
         // MARK: - List Files Tests
 
         @Test("List files in repository", .mockURLSession)
@@ -352,6 +375,9 @@ import Testing
                     headerFields: [
                         "Content-Length": "100000000",
                         "X-Linked-Size": "100000000",
+                        "X-Linked-Etag":
+                            "\"5e92f2a20e7735792c048457f6dd9c2ae03d4159738746bf6aab42389df99205\"",
+                        "X-Xet-Hash": "096d9d0bdbc17fb6ea215db711d39c5f8f3810c431fcb24765f138eeaa999d9e",
                     ]
                 )!
 
@@ -364,6 +390,171 @@ import Testing
 
             #expect(info.exists == true)
             #expect(info.isLFS == true)
+        }
+
+        @Test("Get file info - regular file with linked size is not LFS", .mockURLSession)
+        func testFileInfoRegularFileWithLinkedSizeIsNotLFS() async throws {
+            await MockURLProtocol.setHandler { request in
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Length": "2596",
+                        "ETag": "\"1910fd84163eed9053d072c9a729a2f8e0c9ba97\"",
+                        "X-Linked-Size": "2596",
+                        "X-Repo-Commit": "cb48c1365bd826bd521f650dc2e0940aee54720c",
+                    ]
+                )!
+
+                return (response, Data())
+            }
+
+            let info = try await createMockClient().getFile(
+                at: "README.md",
+                in: "facebook/bart-large"
+            )
+
+            #expect(info.exists == true)
+            #expect(info.size == 2596)
+            #expect(info.isLFS == false)
+            #expect(info.etag == "\"1910fd84163eed9053d072c9a729a2f8e0c9ba97\"")
+            #expect(info.revision == "cb48c1365bd826bd521f650dc2e0940aee54720c")
+        }
+
+        @Test("Get file info - LFS metadata survives a CDN redirect")
+        func testFileInfoLFSDoesNotFollowCDNRedirect() async throws {
+            let commit = "cb48c1365bd826bd521f650dc2e0940aee54720c"
+            let linkedEtag = "\"5e92f2a20e7735792c048457f6dd9c2ae03d4159738746bf6aab42389df99205\""
+            let cdn = try RecordingServer { _ in
+                .init(
+                    status: 206,
+                    headers: [
+                        "Content-Range": "bytes 0-0/1018571383",
+                        "ETag": "\"096d9d0bdbc17fb6ea215db711d39c5f8f3810c431fcb24765f138eeaa999d9e\"",
+                    ]
+                )
+            }
+            defer { cdn.stop() }
+            let hub = try RecordingServer { [cdnURL = cdn.url] _ in
+                .init(
+                    status: 302,
+                    headers: [
+                        "Location": cdnURL.appending(path: "pytorch_model.bin").absoluteString,
+                        "X-Linked-Size": "1018571383",
+                        "X-Linked-Etag": linkedEtag,
+                        "X-Repo-Commit": commit,
+                        "X-Xet-Hash": "096d9d0bdbc17fb6ea215db711d39c5f8f3810c431fcb24765f138eeaa999d9e",
+                    ]
+                )
+            }
+            defer { hub.stop() }
+
+            let info = try await createLocalClient(host: hub.url).getFile(
+                at: "pytorch_model.bin",
+                in: "facebook/bart-large"
+            )
+
+            #expect(cdn.requests.isEmpty)
+            #expect(hub.requests.count == 1)
+            #expect(hub.requests.first?.method == "HEAD")
+            #expect(hub.requests.first?.path == "/facebook/bart-large/resolve/main/pytorch_model.bin")
+            #expect(info.exists == true)
+            #expect(info.size == 1_018_571_383)
+            #expect(info.isLFS == true)
+            #expect(info.etag == linkedEtag)
+            #expect(info.revision == commit)
+        }
+
+        @Test("Get file info - a redirect with only an ETag is not an existing file", .mockURLSession)
+        func testFileInfoRedirectWithOnlyETagIsNotExisting() async throws {
+            await MockURLProtocol.setHandler { request in
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 302,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Location": "https://login.example/session",
+                        "ETag": "\"abc123def\"",
+                    ]
+                )!
+                return (response, Data())
+            }
+
+            let info = try await createMockClient().getFile(
+                at: "README.md",
+                in: "facebook/bart-large"
+            )
+
+            #expect(info.exists == false)
+        }
+
+        @Test("Get file info - the session's delegate can refuse a same-host redirect")
+        func testFileInfoHonorsSessionDelegateRedirectRefusal() async throws {
+            let commit = "cb48c1365bd826bd521f650dc2e0940aee54720c"
+            let hub = try RecordingServer { request in
+                if request.path.hasSuffix("/resolve/main/README.md") {
+                    return .init(
+                        status: 307,
+                        headers: [
+                            "Location": "/moved",
+                            "X-Linked-Size": "2596",
+                            "X-Repo-Commit": commit,
+                            "ETag": "\"1910fd84163eed9053d072c9a729a2f8e0c9ba97\"",
+                        ]
+                    )
+                }
+                return .init(
+                    status: 200,
+                    headers: [
+                        "Content-Length": "2596",
+                        "X-Repo-Commit": commit,
+                    ]
+                )
+            }
+            defer { hub.stop() }
+
+            let session = URLSession(
+                configuration: .ephemeral,
+                delegate: RefusingRedirectDelegate(),
+                delegateQueue: nil
+            )
+            let info = try await createLocalClient(host: hub.url, session: session).getFile(
+                at: "README.md",
+                in: "facebook/bart-large"
+            )
+
+            #expect(hub.requests.map(\.path) == ["/facebook/bart-large/resolve/main/README.md"])
+            #expect(info.exists == true)
+            #expect(info.size == 2596)
+            #expect(info.revision == commit)
+        }
+
+        @Test("Get file info - ranged response uses the Content-Range total", .mockURLSession)
+        func testFileInfoUsesContentRangeTotal() async throws {
+            await MockURLProtocol.setHandler { request in
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 206,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Length": "1",
+                        "Content-Range": "bytes 0-0/12345",
+                        "ETag": "\"abc123def\"",
+                        "X-Repo-Commit": "commit-sha-123",
+                    ]
+                )!
+
+                return (response, Data())
+            }
+
+            let info = try await createMockClient().getFile(
+                at: "README.md",
+                in: "facebook/bart-large"
+            )
+
+            #expect(info.exists == true)
+            #expect(info.size == 12345)
         }
 
         @Test("Get file info - file does not exist", .mockURLSession)

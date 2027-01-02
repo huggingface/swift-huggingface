@@ -1735,29 +1735,27 @@ public extension HubClient {
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
 
         do {
-            let (_, response) = try await session.data(for: request)
+            // Keep Hub metadata from the resolve response.
+            // Following a CDN redirect loses X-Repo-Commit and X-Linked-Size,
+            // and a ranged CDN response reports Content-Length 1.
+            // This doesn't use data(for:delegate:): a refused redirect after
+            // another redirect can complete with neither a response nor an error.
+            let (_, response) = try await metadataSession.metadataResponse(for: request)
             guard let httpResponse = response as? HTTPURLResponse else {
                 return File(exists: false)
             }
 
-            let exists = httpResponse.statusCode == 200 || httpResponse.statusCode == 206
-            let size = httpResponse.value(forHTTPHeaderField: "Content-Length")
-                .flatMap { Int64($0) }
-
             let metadata = FileMetadata(response: response)
-            let etag = metadata?.etag
-            let revision = metadata?.commitHash
-
-            let isLFS =
-                httpResponse.value(forHTTPHeaderField: "X-Linked-Size") != nil
-                || httpResponse.value(forHTTPHeaderField: "Link")?.contains("lfs") == true
+            guard responseDescribesExistingFile(httpResponse, metadata: metadata) else {
+                return File(exists: false)
+            }
 
             return File(
-                exists: exists,
-                size: size,
-                etag: etag,
-                revision: revision,
-                isLFS: isLFS
+                exists: true,
+                size: fileSize(from: httpResponse, metadata: metadata),
+                etag: metadata?.etag,
+                revision: metadata?.commitHash,
+                isLFS: fileIsLFS(httpResponse, etag: metadata?.etag)
             )
         } catch {
             return File(exists: false)
@@ -2772,6 +2770,100 @@ final class SameHostRedirectDelegate: NSObject, URLSessionTaskDelegate, @uncheck
     }
 }
 
+extension URLSession {
+    /// Fetches a metadata response, and follows a redirect only to the same scheme, host, and port.
+    ///
+    /// This method doesn't use `data(for:)`.
+    /// When a refused redirect comes after another redirect,
+    /// `URLSession` sometimes completes the task with neither a response nor an error,
+    /// and `data(for:)` stops the process.
+    func metadataResponse(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let (results, continuation) = AsyncThrowingStream.makeStream(of: (Data, URLResponse).self)
+        let task = dataTask(with: request) { data, response, error in
+            if let error { return continuation.finish(throwing: error) }
+            guard let response else {
+                return continuation.finish(throwing: URLError(.badServerResponse))
+            }
+            continuation.yield((data ?? Data(), response))
+            continuation.finish()
+        }
+        // The session's delegate can start or cancel a task when the session creates it.
+        // `URLSession` raises an exception when a task that has started gets a delegate.
+        switch task.state {
+        case .suspended:
+            task.delegate = HubMetadataRedirectDelegate()
+        case .running:
+            task.cancel()
+            throw HTTPClientError.requestError("The session's delegate must not start a metadata request")
+        default:
+            break
+        }
+        return try await withTaskCancellationHandler {
+            task.resume()
+            for try await result in results { return result }
+            // Only the cancellation of the Swift task ends the stream with neither data nor an error.
+            throw URLError(.cancelled)
+        } onCancel: {
+            task.cancel()
+        }
+    }
+}
+
+/// Refuses each redirect to another origin than that of the task's first request.
+///
+/// `URLSession` sends a task's delegate only the messages that it implements,
+/// and sends the others to the session's delegate.
+private final class HubMetadataRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    /// Lets the session's delegate decide about a redirect to the same origin, if it implements this method.
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let original = task.originalRequest?.url
+        let finish: @Sendable (URLRequest?) -> Void = { request in
+            if let request, !Self.isAllowed(request, from: original) {
+                completionHandler(nil)
+            } else {
+                completionHandler(request)
+            }
+        }
+        guard Self.isAllowed(request, from: original) else { return finish(request) }
+
+        #if canImport(FoundationNetworking)
+            guard let delegate = session.delegate as? any URLSessionTaskDelegate else { return finish(request) }
+            delegate.urlSession(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: finish
+            )
+        #else
+            // `URLSession` asks every delegate that responds to this message, whatever its class declares,
+            // so this checks for the method and not for a conformance, which `as?` needs.
+            let method = #selector(
+                URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)
+            )
+            guard let delegate = session.delegate, delegate.responds(to: method) else { return finish(request) }
+            unsafeBitCast(delegate, to: (any URLSessionTaskDelegate).self).urlSession?(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: finish
+            )
+        #endif
+    }
+
+    private static func isAllowed(_ request: URLRequest, from original: URL?) -> Bool {
+        guard let original, let target = request.url else { return false }
+        return haveSameOrigin(original, target)
+    }
+}
+
 // MARK: -
 
 private extension FileManager {
@@ -2981,4 +3073,54 @@ private extension URL {
 
 private func isCommitHash(_ revision: String) -> Bool {
     revision.count == 40 && revision.allSatisfy(\.isHexDigit)
+}
+
+/// A resolve response describes an existing file when it succeeds,
+/// or when a redirect still carries Hub file metadata.
+/// An ETag alone is not enough: a login page can send one too.
+private func responseDescribesExistingFile(
+    _ response: HTTPURLResponse,
+    metadata: FileMetadata?
+) -> Bool {
+    if (200 ..< 300).contains(response.statusCode) {
+        return true
+    }
+    guard (300 ..< 400).contains(response.statusCode) else {
+        return false
+    }
+    return metadata?.commitHash != nil
+        || response.value(forHTTPHeaderField: "X-Linked-Size") != nil
+}
+
+/// Prefer the Hub linked size, then the Content-Range total.
+/// A 206 response's Content-Length is the range length, not the file size.
+private func fileSize(from response: HTTPURLResponse, metadata: FileMetadata?) -> Int64? {
+    if let linkedSize = response.value(forHTTPHeaderField: "X-Linked-Size").flatMap(Int64.init),
+        linkedSize >= 0
+    {
+        return linkedSize
+    }
+    if let total = DownloadContentRange(response.value(forHTTPHeaderField: "Content-Range"))?.total {
+        return total
+    }
+    return metadata?.size
+}
+
+/// The Hub now sends X-Linked-Size for regular files too.
+/// LFS files use a SHA-256 ETag, an Xet hash, or a legacy LFS link relation.
+private func fileIsLFS(_ response: HTTPURLResponse, etag: String?) -> Bool {
+    if let hash = response.value(forHTTPHeaderField: "X-Xet-Hash")?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+        !hash.isEmpty
+    {
+        return true
+    }
+    if let link = response.value(forHTTPHeaderField: "Link"),
+        link.contains("rel=\"lfs\"") || link.contains("rel='lfs'")
+    {
+        return true
+    }
+    guard let etag else { return false }
+    let normalized = etag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+    return normalized.count == 64 && normalized.allSatisfy(\.isHexDigit)
 }
